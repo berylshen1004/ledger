@@ -402,3 +402,5 @@ button { cursor: pointer; }
 
 .refund-tag { font-size: 11px; color: var(--navy); font-weight: 700; }
 .fixed-tag { font-size: 11px; color: var(--mustard-dk); font-weight: 700; }
+.lock .duo .tile { overflow: hidden; }
+.lock .duo .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }

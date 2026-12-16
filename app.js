@@ -1,9 +1,9 @@
 'use strict';
 /* =========================================================
-   雙人小金庫 — THE VAUDEVILLE DUO 主題記帳 App
+   我的記賬本 — THE VAUDEVILLE DUO 主題記帳 App
    資料只存在本機（IndexedDB），以使用者密碼 AES-GCM 加密
    ========================================================= */
-const APP_VER = '1.0.0';
+const APP_VER = '1.0.4';
 
 /* ---------- 小工具 ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -242,15 +242,15 @@ function render() {
 function lockArt() {
   return IMG.home
     ? `<div class="center"><img class="hero-img" style="width:140px;height:140px" src="${IMG.home}" alt=""></div>`
-    : `<div class="duo"><div class="tile berry">🎩</div><div class="tile green">🎀</div></div>`;
+    : `<div class="duo"><div class="tile berry"><img src="icons/boy.png" alt="男生"></div><div class="tile green"><img src="icons/girl.png" alt="女生"></div></div>`;
 }
 function renderLock() {
   if (!HAS_VAULT) {
     app.innerHTML = `<div class="lock">
-      ${ribbon('THE VAUDEVILLE DUO')}
+      ${ribbon('Beryl 收支記帳本')}
       <div class="card framed">
         ${lockArt()}
-        <h3 class="center" style="justify-content:center">歡迎使用雙人小金庫</h3>
+        <h3 class="center" style="justify-content:center">歡迎使用我的記賬本</h3>
         <p class="small muted">請設定開啟密碼。記帳資料會用這組密碼加密，<b class="neg">忘記密碼就無法打開資料</b>，請務必記好。</p>
         <form data-submit="setup">
           <div class="field"><label>設定密碼（至少 4 碼）</label><input class="input" type="password" id="pw1" autocomplete="new-password" required></div>
@@ -263,10 +263,10 @@ function renderLock() {
     return;
   }
   app.innerHTML = `<div class="lock">
-    ${ribbon('THE VAUDEVILLE DUO')}
+    ${ribbon('Beryl 收支記帳本')}
     <div class="card framed">
       ${lockArt()}
-      <h3 class="center" style="justify-content:center">雙人小金庫</h3>
+      <h3 class="center" style="justify-content:center">我的記賬本</h3>
       <form data-submit="unlock">
         <div class="field"><label>密碼</label><input class="input" type="password" id="pw" autocomplete="current-password" required autofocus></div>
         <div id="lock-err" class="small neg" hidden>密碼錯誤，請再試一次</div>
@@ -650,7 +650,7 @@ async function makeBackupJson() {
   const enc = await encryptWith(KEY, { data: S, images: IMG });
   return JSON.stringify({ format: 'vduo-ledger-backup', version: 1, exportedAt: new Date().toISOString(), salt: SALT, iter: ITER, ...enc });
 }
-function backupName() { return `小金庫備份_${todayStr().replace(/-/g, '')}.json`; }
+function backupName() { return `記賬本備份_${todayStr().replace(/-/g, '')}.json`; }
 function download(name, text, type) {
   const blob = new Blob([text], { type });
   const a = document.createElement('a');
@@ -675,7 +675,7 @@ function exportCsv() {
     lines.push(['退款', fmtDate(r.date), -r.amount, q(e ? catOf(e.categoryId).name : ''), q(e ? payOf(e.paymentId).name : ''), q(r.note || ''), e ? fmtDate(e.date) : ''].join(','));
   }
   suppressLock();
-  download(`小金庫紀錄_${todayStr().replace(/-/g, '')}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+  download(`記賬本紀錄_${todayStr().replace(/-/g, '')}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
 }
 
 function pickFile(accept) {
@@ -693,7 +693,7 @@ async function importBackup() {
   if (!f) return;
   let obj;
   try { obj = JSON.parse(await f.text()); } catch { return toast('這不是正確的備份檔'); }
-  if (obj.format !== 'vduo-ledger-backup') return toast('這不是小金庫的備份檔');
+  if (obj.format !== 'vduo-ledger-backup') return toast('這不是記賬本的備份檔');
   openModal('輸入備份檔的密碼', `
     <p class="small muted">備份時間：${fmtDate(obj.exportedAt.slice(0, 10))}</p>
     ${S ? `<p class="small neg"><b>注意：</b>還原後，這支手機目前的資料會被備份內容取代。開啟密碼維持你現在的密碼。</p>` : `<p class="small muted">還原後，開啟密碼就是這個備份檔的密碼。</p>`}
@@ -745,7 +745,7 @@ function viewSettings() {
     ${item('setStart', '📅', '記帳起始月份', fmtYM(S.startMonth))}
   </ul></div>
   <button class="btn block" data-act="lockNow">🔐 立即上鎖</button>
-  <p class="center small" style="color:#fff;opacity:.8;margin-top:16px">雙人小金庫 v${APP_VER}　資料只存在這支手機</p>`;
+  <p class="center small" style="color:#fff;opacity:.8;margin-top:16px">我的記賬本 v${APP_VER}　資料只存在這支手機</p>`;
 }
 
 /* 收入／存錢目標：有生效月份的歷史 */
@@ -1149,7 +1149,7 @@ const ACT = {
     const file = new File([await makeBackupJson()], backupName(), { type: 'application/json' });
     if (!navigator.canShare({ files: [file] })) return toast('這支手機不支援分享檔案，請用下載');
     suppressLock();
-    try { await navigator.share({ files: [file], title: '小金庫備份' }); await markBackedUp(); toast('✅ 已分享備份'); }
+    try { await navigator.share({ files: [file], title: '記賬本備份' }); await markBackedUp(); toast('✅ 已分享備份'); }
     catch (err) { if (err.name !== 'AbortError') toast('分享失敗：' + err.message); }
   },
   importBackup: () => importBackup(),

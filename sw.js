@@ -1,5 +1,5 @@
 /* 離線快取：更新 App 時，把 VERSION 改掉即可 */
-const VERSION = 'vduo-v1.0.0';
+const VERSION = 'vduo-v1.0.4';
 const FILES = [
   './',
   './index.html',
@@ -9,6 +9,8 @@ const FILES = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
+  './icons/boy.png',
+  './icons/girl.png',
 ];
 
 self.addEventListener('install', e => {
