@@ -3,7 +3,7 @@
    我的記賬本 — THE VAUDEVILLE DUO 主題記帳 App
    資料只存在本機（IndexedDB），以使用者密碼 AES-GCM 加密
    ========================================================= */
-const APP_VER = '1.0.4';
+const APP_VER = '1.1.0';
 
 /* ---------- 小工具 ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -67,6 +67,14 @@ const DB = {
       t.oncomplete = () => res(); t.onerror = () => rej(t.error);
     });
   },
+  async del(k) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction('kv', 'readwrite');
+      t.objectStore('kv').delete(k);
+      t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+    });
+  },
 };
 
 /* ---------- 加密 ---------- */
@@ -89,20 +97,16 @@ async function decryptWith(key, iv, ct) {
 const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 
 /* ---------- 狀態 ---------- */
-let S = null;        // 解鎖後的資料
-let KEY = null;      // 加密金鑰（只在記憶體）
-let SALT = null;
+let S = null;        // 記帳資料
 let IMG = {};        // 角色圖片 { home, good, bad }
-let HAS_VAULT = false;
+let HAS_VAULT = false; // 舊版（有密碼）的加密資料，需輸入一次舊密碼轉換
 const UI = { tab: 'home', mode: 'day', ym: null, year: null, recYm: null, q: '', fCat: '', fPay: '' };
 
 let saveChain = Promise.resolve();
 function save() {
   const snapshot = JSON.parse(JSON.stringify(S));
-  saveChain = saveChain.then(async () => {
-    const enc = await encryptWith(KEY, snapshot);
-    await DB.set('vault', { v: 1, salt: SALT, iter: ITER, ...enc });
-  }).catch(err => { console.error(err); toast('⚠️ 儲存失敗：' + err.message, 4000); });
+  saveChain = saveChain.then(() => DB.set('data', snapshot))
+    .catch(err => { console.error(err); toast('⚠️ 儲存失敗：' + err.message, 4000); });
   return saveChain;
 }
 
@@ -126,7 +130,6 @@ function defaultData() {
     settings: {
       incomeHistory: [{ from: ym, amount: 45000 }],
       goalHistory: [{ from: ym, amount: 15000 }],
-      lockMinutes: 3,
       lastBackupAt: null,
       backupDismissed: null,
     },
@@ -236,6 +239,7 @@ function render() {
   else body = viewSettings();
   app.innerHTML = `<div class="shell">${body}</div><nav class="tabbar">${bar}</nav>`;
   if (UI.tab === 'records') renderRecList();
+  syncHistory();
 }
 
 /* ---------- 鎖定畫面 ---------- */
@@ -244,72 +248,49 @@ function lockArt() {
     ? `<div class="center"><img class="hero-img" style="width:140px;height:140px" src="${IMG.home}" alt=""></div>`
     : `<div class="duo"><div class="tile berry"><img src="icons/boy.png" alt="男生"></div><div class="tile green"><img src="icons/girl.png" alt="女生"></div></div>`;
 }
+/** 只有從舊版（有密碼）升級時會出現：輸入一次舊密碼，把資料轉成不需密碼的格式 */
 function renderLock() {
-  if (!HAS_VAULT) {
-    app.innerHTML = `<div class="lock">
-      ${ribbon('Beryl 收支記帳本')}
-      <div class="card framed">
-        ${lockArt()}
-        <h3 class="center" style="justify-content:center">歡迎使用我的記賬本</h3>
-        <p class="small muted">請設定開啟密碼。記帳資料會用這組密碼加密，<b class="neg">忘記密碼就無法打開資料</b>，請務必記好。</p>
-        <form data-submit="setup">
-          <div class="field"><label>設定密碼（至少 4 碼）</label><input class="input" type="password" id="pw1" autocomplete="new-password" required></div>
-          <div class="field"><label>再輸入一次</label><input class="input" type="password" id="pw2" autocomplete="new-password" required></div>
-          <button class="btn primary block" type="submit">開始使用</button>
-        </form>
-        <div class="center small muted" style="margin:14px 0 6px">── 換新手機嗎？ ──</div>
-        <button class="btn navy block" data-act="importBackup">從備份檔還原</button>
-      </div></div>`;
-    return;
-  }
   app.innerHTML = `<div class="lock">
     ${ribbon('Beryl 收支記帳本')}
     <div class="card framed">
       ${lockArt()}
-      <h3 class="center" style="justify-content:center">我的記賬本</h3>
+      <h3 class="center" style="justify-content:center">App 已更新：不再需要密碼</h3>
+      <p class="small muted">請<b>最後一次</b>輸入原本的密碼，你的記帳資料會完整保留，之後打開 App 就不用再輸入密碼了。</p>
       <form data-submit="unlock">
-        <div class="field"><label>密碼</label><input class="input" type="password" id="pw" autocomplete="current-password" required autofocus></div>
+        <div class="field"><label>原本的密碼</label><input class="input" type="password" id="pw" autocomplete="current-password" required autofocus></div>
         <div id="lock-err" class="small neg" hidden>密碼錯誤，請再試一次</div>
-        <button class="btn primary block" type="submit" id="unlock-btn">解鎖</button>
+        <button class="btn primary block" type="submit" id="unlock-btn">確認，保留我的資料</button>
       </form>
     </div></div>`;
   setTimeout(() => $('#pw')?.focus(), 50);
 }
 
-async function doSetup() {
-  const a = $('#pw1').value, b = $('#pw2').value;
-  if (a.length < 4) return toast('密碼至少 4 碼');
-  if (a !== b) return toast('兩次輸入的密碼不一樣');
-  SALT = newSalt();
-  KEY = await deriveKey(a, SALT, ITER);
-  S = defaultData();
-  genFixed();
-  await save();
-  HAS_VAULT = true;
-  afterUnlock();
-  toast('設定完成！先到「設定」確認收入與固定支出吧');
-}
-
 async function doUnlock() {
   const pw = $('#pw').value;
   const btn = $('#unlock-btn');
-  btn.disabled = true; btn.textContent = '解鎖中…';
+  btn.disabled = true; btn.textContent = '轉換中…';
+  let data;
   try {
     const v = await DB.get('vault');
-    const key = await deriveKey(pw, v.salt, v.iter);
-    const data = await decryptWith(key, v.iv, v.ct);
-    KEY = key; SALT = v.salt; S = migrate(data);
-    if (genFixed()) save();
-    afterUnlock();
+    data = await decryptWith(await deriveKey(pw, v.salt, v.iter), v.iv, v.ct);
   } catch (e) {
-    btn.disabled = false; btn.textContent = '解鎖';
+    btn.disabled = false; btn.textContent = '確認，保留我的資料';
     $('#lock-err').hidden = false;
     $('#pw').value = ''; $('#pw').focus();
+    return;
   }
+  S = migrate(data);
+  genFixed();
+  await save();                 // 先存好新格式
+  if (await DB.get('data')) await DB.del('vault');  // 確認存好才刪舊的
+  HAS_VAULT = false;
+  afterUnlock();
+  toast('✅ 轉換完成，資料都在！之後不用再輸入密碼了', 3500);
 }
 
 function migrate(d) {
-  d.settings = Object.assign({ lockMinutes: 3, lastBackupAt: null, backupDismissed: null }, d.settings || {});
+  d.settings = Object.assign({ lastBackupAt: null, backupDismissed: null }, d.settings || {});
+  delete d.settings.lockMinutes;
   d.fixedDone = d.fixedDone || {};
   d.refunds = d.refunds || [];
   return d;
@@ -321,11 +302,6 @@ function afterUnlock() {
   render();
 }
 
-function lock() {
-  S = null; KEY = null;
-  closeModal();
-  render();
-}
 
 /* ---------- 報告（日/月/年） ---------- */
 function viewHome() {
@@ -622,13 +598,13 @@ function viewBackup() {
   <div class="card framed">
     <h3><span class="dots">◆◆</span>資料備份</h3>
     <p class="small">上次備份：<b>${lb ? fmtDate(lb.slice(0, 10)) : '從未備份'}</b></p>
-    <p class="small muted">備份檔用你的開啟密碼加密，沒有密碼的人打不開。建議每月存一份到 Google 雲端硬碟或傳給自己的 LINE。</p>
+    <p class="small muted">建議每月存一份到自己的 Google 雲端硬碟。備份檔沒有加密，請不要傳給別人。</p>
     <button class="btn primary block" data-act="exportBackup">⬇️ 下載備份檔</button>
     ${canShare ? `<button class="btn green block" style="margin-top:10px" data-act="shareBackup">📤 分享備份檔（存到雲端硬碟／LINE）</button>` : ''}
   </div>
   <div class="card">
     <h3><span class="dots">◆◆</span>從備份還原</h3>
-    <p class="small muted">會用備份檔的內容<b class="neg">取代</b>這支手機目前所有的記帳資料。需要輸入「製作備份時的密碼」。</p>
+    <p class="small muted">會用備份檔的內容<b class="neg">取代</b>這支手機目前所有的記帳資料。舊版有密碼時做的備份檔，需要輸入當時的密碼。</p>
     <button class="btn navy block" data-act="importBackup">📂 選擇備份檔還原</button>
   </div>
   <div class="card">
@@ -641,14 +617,13 @@ function viewBackup() {
     <ol class="small" style="padding-left:20px;margin:0">
       <li>舊手機：按「下載備份檔」或「分享備份檔」，存到雲端硬碟。</li>
       <li>新手機：用 Chrome 打開 App 網址，加入主畫面。</li>
-      <li>新手機第一次開啟時，按「從備份檔還原」，選備份檔並輸入舊密碼。</li>
+      <li>新手機打開 App → 💾 備份 → 「選擇備份檔還原」。</li>
     </ol>
   </div>`;
 }
 
 async function makeBackupJson() {
-  const enc = await encryptWith(KEY, { data: S, images: IMG });
-  return JSON.stringify({ format: 'vduo-ledger-backup', version: 1, exportedAt: new Date().toISOString(), salt: SALT, iter: ITER, ...enc });
+  return JSON.stringify({ format: 'vduo-ledger-backup', version: 2, exportedAt: new Date().toISOString(), data: S, images: IMG });
 }
 function backupName() { return `記賬本備份_${todayStr().replace(/-/g, '')}.json`; }
 function download(name, text, type) {
@@ -674,7 +649,6 @@ function exportCsv() {
     const e = expOf(r.expenseId);
     lines.push(['退款', fmtDate(r.date), -r.amount, q(e ? catOf(e.categoryId).name : ''), q(e ? payOf(e.paymentId).name : ''), q(r.note || ''), e ? fmtDate(e.date) : ''].join(','));
   }
-  suppressLock();
   download(`記賬本紀錄_${todayStr().replace(/-/g, '')}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
 }
 
@@ -683,8 +657,7 @@ function pickFile(accept) {
     const inp = document.createElement('input');
     inp.type = 'file'; inp.accept = accept;
     inp.onchange = () => res(inp.files[0] || null);
-    suppressLock();
-    inp.click();
+      inp.click();
   });
 }
 
@@ -694,33 +667,43 @@ async function importBackup() {
   let obj;
   try { obj = JSON.parse(await f.text()); } catch { return toast('這不是正確的備份檔'); }
   if (obj.format !== 'vduo-ledger-backup') return toast('這不是記賬本的備份檔');
-  openModal('輸入備份檔的密碼', `
-    <p class="small muted">備份時間：${fmtDate(obj.exportedAt.slice(0, 10))}</p>
-    ${S ? `<p class="small neg"><b>注意：</b>還原後，這支手機目前的資料會被備份內容取代。開啟密碼維持你現在的密碼。</p>` : `<p class="small muted">還原後，開啟密碼就是這個備份檔的密碼。</p>`}
-    <form id="imp-form"><div class="field"><label>製作備份時的密碼</label><input class="input" type="password" id="imp-pw" required></div>
+  const when = fmtDate(String(obj.exportedAt || '').slice(0, 10));
+  const n = S ? S.expenses.length : 0;
+  const warn = `<p class="small muted">備份時間：${when}</p>
+    <p class="small neg"><b>注意：</b>還原後，這支手機目前的 ${n} 筆紀錄會被備份內容取代。</p>`;
+  if (obj.data) { // 新版：沒有加密
+    openModal('從備份還原', warn + `<div class="btn-row"><button type="button" class="btn" data-close>取消</button><button type="button" class="btn primary" id="imp-ok">確定還原</button></div>`, root => {
+      $('#imp-ok', root).onclick = () => applyBackup(obj);
+    });
+    return;
+  }
+  // 舊版：有密碼的加密備份
+  openModal('輸入備份檔的密碼', warn + `
+    <form id="imp-form"><div class="field"><label>製作這個備份時的密碼</label><input class="input" type="password" id="imp-pw" required></div>
     <div id="imp-err" class="small neg" hidden>密碼錯誤</div>
     <div class="btn-row"><button type="button" class="btn" data-close>取消</button><button class="btn primary" type="submit">還原</button></div></form>`, root => {
     $('#imp-pw', root).focus();
     $('#imp-form', root).onsubmit = async ev => {
       ev.preventDefault();
-      let payload, key;
+      let payload;
       try {
-        key = await deriveKey($('#imp-pw', root).value, obj.salt, obj.iter);
-        payload = await decryptWith(key, obj.iv, obj.ct);
+        payload = await decryptWith(await deriveKey($('#imp-pw', root).value, obj.salt, obj.iter), obj.iv, obj.ct);
       } catch { $('#imp-err', root).hidden = false; return; }
-      if (!payload?.data?.expenses) return toast('備份內容損壞');
-      if (!S) { KEY = key; SALT = obj.salt; }
-      S = migrate(payload.data);
-      IMG = payload.images || {};
-      await DB.set('img', IMG);
-      genFixed();
-      await save();
-      HAS_VAULT = true;
-      closeModal();
-      afterUnlock();
-      toast('✅ 還原完成！');
+      applyBackup(payload);
     };
   });
+}
+
+async function applyBackup(payload) {
+  if (!payload?.data?.expenses) return toast('備份內容損壞');
+  S = migrate(payload.data);
+  IMG = payload.images || {};
+  await DB.set('img', IMG);
+  genFixed();
+  await save();
+  closeModal();
+  afterUnlock();
+  toast('✅ 還原完成！');
 }
 
 /* ---------- 設定 ---------- */
@@ -740,11 +723,8 @@ function viewSettings() {
   </ul></div>
   <div class="card"><ul class="list set-list">
     ${item('setImages', '🖼️', '角色圖片', (IMG.home || IMG.good || IMG.bad) ? '已設定' : '未設定')}
-    ${item('setPassword', '🔒', '變更密碼', '')}
-    ${item('setLock', '⏱️', '離開 App 多久後自動上鎖', S.settings.lockMinutes === 0 ? '立即' : S.settings.lockMinutes + ' 分鐘')}
     ${item('setStart', '📅', '記帳起始月份', fmtYM(S.startMonth))}
   </ul></div>
-  <button class="btn block" data-act="lockNow">🔐 立即上鎖</button>
   <p class="center small" style="color:#fff;opacity:.8;margin-top:16px">我的記賬本 v${APP_VER}　資料只存在這支手機</p>`;
 }
 
@@ -775,7 +755,7 @@ function historyModal(kind) {
       if (ex) ex.amount = amt; else hist.push({ from, amount: amt });
       await save(); toast('已儲存'); root.innerHTML = draw(); mount(root); render();
     };
-  }, true);
+  });
 }
 
 const EMOJIS = ['🍱', '🍜', '☕', '🧋', '🍰', '🚌', '🚗', '⛽', '🅿️', '🧴', '🧻', '🏠', '💡', '📱', '🛒', '📦', '👗', '💄', '💇', '🏸', '📚', '✏️', '🧒', '👶', '🐶', '🏥', '💊', '🎁', '🎬', '🎮', '✈️', '🛡️', '💵', '💳', '💚', '💗', '💙', '🏦', '🎓', '🧾', '🔧', '🎀', '🎩', '❓'];
@@ -797,7 +777,7 @@ function catsModal() {
   openModal('支出類型', draw(), function mount(root) {
     $$('[data-cat]', root).forEach(li => li.onclick = () => catEdit(li.dataset.cat));
     $('#cat-add', root).onclick = () => catEdit(null);
-  }, true);
+  }, catsModal);
 }
 function catEdit(id) {
   const c = id ? catOf(id) : { name: '', icon: '🧾', defaultPayment: 'linepay', active: true };
@@ -815,15 +795,15 @@ function catEdit(id) {
       const o = { name, icon: $('#c-icon', root).value.trim() || '🧾', defaultPayment: $('#c-pay', root).value };
       if (id) Object.assign(c, o, { active: $('#c-active', root).checked });
       else S.categories.push({ id: uid(), active: true, ...o });
-      await save(); toast('已儲存'); catsModal(); render();
+      await save(); toast('已儲存'); backModal(); render();
     };
     const del = $('#c-del', root);
     if (del) { if (used) del.disabled = true; else del.onclick = async () => {
       if (!confirm(`確定刪除「${c.name}」？`)) return;
       S.categories = S.categories.filter(x => x.id !== id);
-      await save(); catsModal(); render();
+      await save(); backModal(); render();
     }; }
-  }, true);
+  });
 }
 
 function paysModal() {
@@ -835,7 +815,7 @@ function paysModal() {
   openModal('付款方式', draw(), root => {
     $$('[data-pay]', root).forEach(li => li.onclick = () => payEdit(li.dataset.pay));
     $('#pay-add', root).onclick = () => payEdit(null);
-  }, true);
+  }, paysModal);
 }
 function payEdit(id) {
   const p = id ? payOf(id) : { name: '', icon: '💳', active: true };
@@ -851,15 +831,15 @@ function payEdit(id) {
       const o = { name, icon: $('#p-icon', root).value.trim() || '💳' };
       if (id) Object.assign(p, o, { active: $('#p-active', root).checked });
       else S.payments.push({ id: uid(), active: true, ...o });
-      await save(); toast('已儲存'); paysModal(); render();
+      await save(); toast('已儲存'); backModal(); render();
     };
     const del = $('#p-del', root);
     if (del) { if (used) del.disabled = true; else del.onclick = async () => {
       if (!confirm(`確定刪除「${p.name}」？`)) return;
       S.payments = S.payments.filter(x => x.id !== id);
-      await save(); paysModal(); render();
+      await save(); backModal(); render();
     }; }
-  }, true);
+  });
 }
 
 function fixedModal() {
@@ -871,7 +851,7 @@ function fixedModal() {
     <button class="btn primary block" id="fx-add" style="margin-top:10px">＋ 新增固定支出</button>`, root => {
     $$('[data-fx]', root).forEach(li => li.onclick = () => fixedEdit(li.dataset.fx));
     $('#fx-add', root).onclick = () => fixedEdit(null);
-  }, true);
+  }, fixedModal);
 }
 function fixedEdit(id) {
   const cur = ymOf(todayStr());
@@ -899,15 +879,15 @@ function fixedEdit(id) {
         if (!wasActive && nowActive && f.startMonth < cur) f.startMonth = cur; // 重新啟用不補記暫停期間
       } else S.fixed.push({ id: uid(), active: true, ...o });
       genFixed();
-      await save(); toast('已儲存'); fixedModal(); render();
+      await save(); toast('已儲存'); backModal(); render();
     };
     const del = $('#x-del', root);
     if (del) del.onclick = async () => {
       if (!confirm(`確定刪除固定支出「${f.name}」？`)) return;
       S.fixed = S.fixed.filter(x => x.id !== id);
-      await save(); fixedModal(); render();
+      await save(); backModal(); render();
     };
-  }, true);
+  });
 }
 
 function imagesModal() {
@@ -924,7 +904,7 @@ function imagesModal() {
     $$('[data-rm]', root).forEach(b => b.onclick = async () => {
       delete IMG[b.dataset.rm]; await DB.set('img', IMG); root.innerHTML = draw(); mount(root); render();
     });
-  }, true);
+  });
 }
 function readImage(file) {
   return new Promise((res, rej) => {
@@ -941,38 +921,6 @@ function readImage(file) {
       img.onerror = rej; img.src = fr.result;
     };
     fr.onerror = rej; fr.readAsDataURL(file);
-  });
-}
-
-function passwordModal() {
-  openModal('變更密碼', `<form id="pw-form">
-    <div class="field"><label>目前密碼</label><input class="input" type="password" id="o-pw" required></div>
-    <div class="field"><label>新密碼（至少 4 碼）</label><input class="input" type="password" id="n-pw1" required></div>
-    <div class="field"><label>再輸入一次新密碼</label><input class="input" type="password" id="n-pw2" required></div>
-    <p class="small muted">之前匯出的備份檔，仍然要用「當時的密碼」才能打開。</p>
-    <button class="btn primary block" type="submit">變更</button></form>`, root => {
-    $('#pw-form', root).onsubmit = async ev => {
-      ev.preventDefault();
-      const a = $('#n-pw1', root).value, b = $('#n-pw2', root).value;
-      try {
-        const v = await DB.get('vault');
-        await decryptWith(await deriveKey($('#o-pw', root).value, v.salt, v.iter), v.iv, v.ct);
-      } catch { return toast('目前密碼不正確'); }
-      if (a.length < 4) return toast('新密碼至少 4 碼');
-      if (a !== b) return toast('兩次輸入的新密碼不一樣');
-      SALT = newSalt(); KEY = await deriveKey(a, SALT, ITER);
-      await save(); closeModal(); toast('✅ 密碼已變更');
-    };
-  });
-}
-
-function lockSettingModal() {
-  const opts = [0, 1, 3, 5, 15, 30];
-  openModal('自動上鎖', `<p class="small muted">切換到別的 App 超過這個時間，回來時就要重新輸入密碼。</p>
-    <div class="chips">${opts.map(m => `<button class="chip ${S.settings.lockMinutes === m ? 'on' : ''}" data-min="${m}">${m === 0 ? '立即' : m + ' 分鐘'}</button>`).join('')}</div>`, root => {
-    $$('[data-min]', root).forEach(b => b.onclick = async () => {
-      S.settings.lockMinutes = Number(b.dataset.min); await save(); closeModal(); render();
-    });
   });
 }
 
@@ -1042,7 +990,7 @@ function expenseModal(id) {
       if (e) Object.assign(e, o);
       else S.expenses.push({ id: uid(), createdAt: Date.now(), ...o });
       await save();
-      closeModal(); render();
+      backModal(); render();
       toast(e ? '已儲存' : `✅ 記下 ${money(amt)}`);
     };
     if (e) {
@@ -1050,12 +998,12 @@ function expenseModal(id) {
         if (!confirm(`確定刪除這筆 ${money(e.amount)} 的支出？${refs.length ? '\n它的退款紀錄也會一起刪除。' : ''}`)) return;
         S.expenses = S.expenses.filter(x => x.id !== e.id);
         S.refunds = S.refunds.filter(r => r.expenseId !== e.id);
-        await save(); closeModal(); render(); toast('已刪除');
+        await save(); backModal(); render(); toast('已刪除');
       };
       const rb = $('#f-refund', root); if (rb) rb.onclick = () => refundModal(e.id, null);
       $$('[data-r]', root).forEach(li => li.onclick = () => refundModal(e.id, li.dataset.r));
     }
-  }, true);
+  }, () => expenseModal(id));
 }
 
 function refundModal(expId, refId) {
@@ -1087,14 +1035,14 @@ function refundModal(expId, refId) {
       const o = { amount: amt, date, note: $('#r-note', root).value.trim() };
       if (r) Object.assign(r, o); else S.refunds.push({ id: uid(), expenseId: expId, createdAt: Date.now(), ...o });
       await save(); toast(`✅ 已記錄退款，${fmtYM(ymOf(e.date))} 支出減少 ${money(amt)}`, 3000);
-      expenseModal(expId); render();
+      backModal(); render();
     };
     if (r) $('#r-del', root).onclick = async () => {
       if (!confirm('確定刪除這筆退款？')) return;
       S.refunds = S.refunds.filter(x => x.id !== r.id);
-      await save(); expenseModal(expId); render();
+      await save(); backModal(); render();
     };
-  }, true);
+  });
 }
 
 /* 點類型占比 → 明細 */
@@ -1111,23 +1059,63 @@ function drillModal(key, id, period) {
   const o = key === 'categoryId' ? catOf(id) : payOf(id);
   const total = items.reduce((a, e) => a + e.net, 0);
   openModal(`${o.icon} ${o.name}`, `<p class="small muted">${label}　共 ${items.length} 筆，實際支出 ${money(total)}</p>
-    <ul class="list">${items.map(e => expRow(e).replace('<div class="sub">', `<div class="sub">${fmtDate(e.date)} · `)).join('')}</ul>`, null, true);
+    <ul class="list">${items.map(e => expRow(e).replace('<div class="sub">', `<div class="sub">${fmtDate(e.date)} · `)).join('')}</ul>`, null, () => drillModal(key, id, period));
 }
 
-/* ---------- 彈窗 ---------- */
-function openModal(title, html, onMount) {
+/* ---------- 彈窗（有上一層，可以用手機的「返回」回去） ---------- */
+let MODAL_CUR = null;      // 目前彈窗的「重新開啟」函式
+const MODAL_STACK = [];    // 上一層彈窗們
+let modalReplacing = false;
+const modalOpen = () => !!$('#modal-root').firstElementChild;
+
+function openModal(title, html, onMount, reopen) {
+  if (modalOpen() && !modalReplacing) MODAL_STACK.push(MODAL_CUR);
+  MODAL_CUR = typeof reopen === 'function' ? reopen : null;
   const root = $('#modal-root');
+  const hasParent = MODAL_STACK.length > 0;
   root.innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">
-    <div class="modal-title"><span>${esc(title)}</span><button class="x" data-close aria-label="關閉">×</button></div>
+    <div class="modal-title">${hasParent ? '<button class="x" data-close aria-label="上一步">‹</button>' : ''}<span class="grow" style="${hasParent ? 'margin-left:6px' : ''}">${esc(title)}</span><button class="x" data-close aria-label="關閉">×</button></div>
     <div class="modal-body">${html}</div></div></div>`;
   const back = $('.modal-back', root);
   back.addEventListener('click', ev => {
-    if (ev.target === back || ev.target.closest('[data-close]')) closeModal();
+    if (ev.target === back || ev.target.closest('[data-close]')) backModal();
   });
-  const body = $('.modal-body', root);
-  if (onMount) onMount(body);
+  if (onMount) onMount($('.modal-body', root));
+  syncHistory();
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+/** 回到上一層彈窗（重新整理內容）；沒有上一層就關閉 */
+function backModal() {
+  while (MODAL_STACK.length) {
+    const parent = MODAL_STACK.pop();
+    if (typeof parent === 'function') {
+      modalReplacing = true;
+      try { parent(); } finally { modalReplacing = false; }
+      return;
+    }
+  }
+  closeModal();
+}
+function closeModal() {
+  MODAL_STACK.length = 0; MODAL_CUR = null;
+  $('#modal-root').innerHTML = '';
+  syncHistory();
+}
+
+/* ---------- 手機「返回」鍵：先回上一步，不會直接跳出 App ---------- */
+let historyGuard = false, ignorePops = 0;
+const isRootView = () => !modalOpen() && (!S || UI.tab === 'home');
+function syncHistory() {
+  const need = !isRootView();
+  if (need && !historyGuard) { history.pushState({ guard: 1 }, ''); historyGuard = true; }
+  else if (!need && historyGuard) { historyGuard = false; ignorePops++; history.back(); }
+}
+window.addEventListener('popstate', () => {
+  if (ignorePops > 0) { ignorePops--; return; }
+  historyGuard = false;
+  if (modalOpen()) backModal();
+  else if (S && UI.tab !== 'home') { UI.tab = 'home'; render(); window.scrollTo(0, 0); }
+  syncHistory();
+});
 
 /* ---------- 事件 ---------- */
 const ACT = {
@@ -1144,11 +1132,10 @@ const ACT = {
   recAll: () => { UI.recYm = UI.recYm === 'all' ? ymOf(todayStr()) : 'all'; render(); },
   drill: el => drillModal(el.dataset.key, el.dataset.id, el.dataset.period),
   dismissBackup: async () => { S.settings.backupDismissed = ymOf(todayStr()); await save(); render(); },
-  exportBackup: async () => { suppressLock(); download(backupName(), await makeBackupJson(), 'application/json'); await markBackedUp(); toast('✅ 備份檔已下載'); },
+  exportBackup: async () => { download(backupName(), await makeBackupJson(), 'application/json'); await markBackedUp(); toast('✅ 備份檔已下載'); },
   shareBackup: async () => {
     const file = new File([await makeBackupJson()], backupName(), { type: 'application/json' });
     if (!navigator.canShare({ files: [file] })) return toast('這支手機不支援分享檔案，請用下載');
-    suppressLock();
     try { await navigator.share({ files: [file], title: '記賬本備份' }); await markBackedUp(); toast('✅ 已分享備份'); }
     catch (err) { if (err.name !== 'AbortError') toast('分享失敗：' + err.message); }
   },
@@ -1160,10 +1147,7 @@ const ACT = {
   setCats: () => catsModal(),
   setPays: () => paysModal(),
   setImages: () => imagesModal(),
-  setPassword: () => passwordModal(),
-  setLock: () => lockSettingModal(),
   setStart: () => startMonthModal(),
-  lockNow: () => lock(),
 };
 document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
@@ -1175,8 +1159,7 @@ document.addEventListener('click', ev => {
 document.addEventListener('submit', ev => {
   const f = ev.target.closest('[data-submit]'); if (!f) return;
   ev.preventDefault();
-  if (f.dataset.submit === 'setup') doSetup();
-  else if (f.dataset.submit === 'unlock') doUnlock();
+  if (f.dataset.submit === 'unlock') doUnlock();
 });
 document.addEventListener('input', ev => {
   if (ev.target.id === 'rec-q') { UI.q = ev.target.value; renderRecList(); }
@@ -1186,33 +1169,32 @@ document.addEventListener('change', ev => {
   if (ev.target.id === 'rec-pay') { UI.fPay = ev.target.value; renderRecList(); }
 });
 
-/* ---------- 自動上鎖 ---------- */
-let hiddenAt = 0, lockSuppressed = false;
-function suppressLock() { lockSuppressed = true; }
+/* 回到 App 時：補記固定支出、更新今天的數字 */
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); return; }
-  if (!S) return;
-  if (lockSuppressed) { lockSuppressed = false; return; }
-  const mins = S.settings.lockMinutes;
-  if (Date.now() - hiddenAt >= mins * 60000) { lock(); return; }
+  if (document.hidden || !S) return;
   if (genFixed()) save();
-  if (!$('#modal-root').innerHTML) render();
+  if (!modalOpen()) render();
 });
 
 /* ---------- 啟動 ---------- */
 (async function boot() {
-  if (!window.crypto?.subtle) {
-    app.innerHTML = `<div class="lock"><div class="card"><h3>無法啟動</h3><p>這個瀏覽器不支援加密功能，請用 Chrome 從 https 網址開啟。</p></div></div>`;
-    return;
-  }
   try {
-    HAS_VAULT = !!(await DB.get('vault'));
     IMG = (await DB.get('img')) || {};
+    const data = await DB.get('data');
+    if (data) {
+      S = migrate(data);
+    } else if (await DB.get('vault')) {
+      HAS_VAULT = true;          // 舊版有密碼的資料：請使用者輸入一次舊密碼轉換
+    } else {
+      S = defaultData();         // 第一次使用
+      await save();
+    }
   } catch (e) {
     app.innerHTML = `<div class="lock"><div class="card"><h3>無法讀取資料</h3><p>${esc(e.message)}</p></div></div>`;
     return;
   }
-  render();
+  if (S) { if (genFixed()) save(); afterUnlock(); }
+  else render();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW', err));
